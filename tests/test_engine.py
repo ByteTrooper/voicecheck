@@ -276,7 +276,8 @@ def test_server_handshake_and_tool_list(c):
     assert "tools" in r["result"]["capabilities"]
     c.send("notifications/initialized", notify=True)
     names = {t["name"] for t in c.send("tools/list")["result"]["tools"]}
-    assert names == {"list_checks", "explain_check", "evaluate_trace", "evaluate_traces", "compare_traces"}
+    assert names == {"list_checks", "explain_check", "ingest_trace", "evaluate_trace",
+                     "evaluate_traces", "compare_traces"}
     assert c.send("ping")["result"] == {}
 
 
@@ -307,3 +308,15 @@ def test_server_unknown_method_and_bad_json(c):
     assert json.loads(c.p.stdout.readline())["error"]["code"] == -32700
     text, is_error = c.call("nope")
     assert is_error and "unknown tool" in text
+
+
+def test_server_ingests_a_retell_export_without_touching_disk(c):
+    call = {"call_id": "retell-1", "transcript_object": [
+        {"role": "user", "content": "hi", "words": [{"word": "hi", "start": 0.2, "end": 0.6}]},
+        {"role": "agent", "content": "hello", "words": [{"word": "hello", "start": 1.2, "end": 1.8}]},
+    ]}
+    r = c.send("tools/call", {"name": "ingest_trace",
+                              "arguments": {"platform": "retell", "call": call}})
+    result = r["result"]
+    assert result["structuredContent"]["trace"]["call_id"] == "retell-1"
+    assert result["structuredContent"]["notes"]["platform"] == "retell"
