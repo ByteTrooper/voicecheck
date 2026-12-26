@@ -39,6 +39,22 @@ def cmd_run(args) -> int:
     return 0 if all(r["ok"] for r in reports) else 1
 
 
+def _regressions(result: dict) -> list[str]:
+    """Everything that got worse between the two runs, in plain lines."""
+    out: list[str] = []
+    for row in result["rows"]:
+        if row.get("broken"):
+            out.extend(f"{row['call_id']}  new finding  {item}" for item in row["broken"])
+        if row["check"] == "(case)" and row["after"] == "missing":
+            out.append(f"{row['call_id']}  case is missing from --after")
+        elif row["check"] not in ("(case)", "(findings)"):
+            if row["after"] == "fail" and row["before"] != "fail":
+                out.append(f"{row['call_id']}  {row['check']}: {row['before']} -> fail")
+    if result["after_fail"] > result["before_fail"]:
+        out.append(f"failing checks rose from {result['before_fail']} to {result['after_fail']}")
+    return out
+
+
 def cmd_compare(args) -> int:
     before = [checks_mod.evaluate(t) for t in _load_many(args.before)]
     after = [checks_mod.evaluate(t) for t in _load_many(args.after)]
@@ -49,7 +65,64 @@ def cmd_compare(args) -> int:
         print(report_mod.render_compare_text(result))
     if args.markdown:
         Path(args.markdown).write_text(report_mod.render_compare_markdown(result) + "\n", encoding="utf-8")
+    if not args.fail_on_regression:
+        return 0
+    regressions = _regressions(result)
+    if not regressions:
+        return 0
+    print("\nregressions:", file=sys.stderr)
+    for line in regressions:
+        print(f"  {line}", file=sys.stderr)
+    return 1
+
+
+def cmd_ingest(args) -> int:
+    from . import ingest as ingest_mod
+
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for path_str in args.paths:
+        path = Path(path_str)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            print(f"voicecheck: cannot read {path}: {exc}", file=sys.stderr)
+            return 2
+        except json.JSONDecodeError as exc:
+            print(f"voicecheck: {path.name} is not valid JSON: {exc}", file=sys.stderr)
+            return 2
+        trace, notes = ingest_mod.ingest(args.from_, data)
+        if args.audio:
+            trace["audio"] = str(Path(args.audio).resolve())
+            notes["audio_url"] = None
+            notes["audio"] = trace["audio"]
+        target = out_dir / f"{trace['call_id']}.json"
+        target.write_text(json.dumps(trace, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        written.append((target, notes))
+        if args.json:
+            print(json.dumps(notes, ensure_ascii=False, indent=2))
+        else:
+            print(f"{path.name} -> {target}")
+            print(f"  {notes['turns']} turns, {notes['tool_calls']} tool calls")
+            for line in notes["dropped"]:
+                print(f"  dropped: {line}")
+            for line in notes["warnings"]:
+                print(f"  warning: {line}")
+            if notes.get("audio_url"):
+                print(f"  recording: {notes['audio_url']}")
+                print("    download it and pass --audio to have barge-in measured on the file")
+            print(f"  {notes['expectations']}")
+    if not args.json and written:
+        print(f"\nscore it: voicecheck run {written[0][0]}")
     return 0
+
+
+def cmd_mcp(_args) -> int:
+    from . import server
+
+    return server.main()
+
 
 
 def cmd_checks(_args) -> int:
@@ -75,7 +148,21 @@ def main(argv: list[str] | None = None) -> int:
     comp.add_argument("--after", nargs="+", required=True)
     comp.add_argument("--json", action="store_true")
     comp.add_argument("--markdown")
+    comp.add_argument("--fail-on-regression", action="store_true",
+                      help="exit 1 when a case got worse, a check started failing, or a case is missing")
     comp.set_defaults(func=cmd_compare)
+
+    ing = sub.add_parser("ingest", help="turn a platform call export into a trace")
+    ing.add_argument("paths", nargs="+")
+    ing.add_argument("--from", dest="from_", default="vapi", choices=["vapi"],
+                     help="which platform exported the call (vapi today, retell next)")
+    ing.add_argument("--out", default=".", help="directory to write the trace into")
+    ing.add_argument("--audio", help="a downloaded recording to score barge-in against")
+    ing.add_argument("--json", action="store_true")
+    ing.set_defaults(func=cmd_ingest)
+
+    serve = sub.add_parser("mcp", help="serve the checks over MCP on stdio")
+    serve.set_defaults(func=cmd_mcp)
 
     listing = sub.add_parser("checks", help="list the checks")
     listing.set_defaults(func=cmd_checks)
