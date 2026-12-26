@@ -78,7 +78,7 @@ With a recording, the report also prints the caller-felt number measured from th
 ## Install
 
 ```bash
-pip install git+https://github.com/ByteTrooper/voicecheck
+pip install voicecheck-mcp
 voicecheck checks
 ```
 
@@ -167,7 +167,7 @@ regressions:
 The same two lines as a CI step:
 
 ```yaml
-- run: pip install git+https://github.com/ByteTrooper/voicecheck
+- run: pip install voicecheck-mcp
 - run: voicecheck compare --before baseline/ --after traces/ --fail-on-regression
 ```
 
