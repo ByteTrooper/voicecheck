@@ -212,7 +212,7 @@ def test_evaluate_summarises_every_check():
            tool_calls=[{"name": "book_slot", "arguments": {"pincode": "५६००३४"}, "turn": 1}],
            expect={"tool_calls": [{"name": "book_slot", "arguments": {"pincode": "560034"}}]})
     r = checks.evaluate(t)
-    assert set(r["checks"]) == {"script", "tool_arguments", "barge_in", "latency", "content"}
+    assert set(r["checks"]) == {"script", "tool_arguments", "barge_in", "latency", "answer", "content"}
     assert r["summary"]["warn"] == 1
     assert r["ok"] is True  # a warning is not a failure
 
