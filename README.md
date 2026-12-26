@@ -73,33 +73,93 @@ A batch cascade adds STT, the model and TTS one after another, so the number it 
 
 With a recording, the report also prints the caller-felt number measured from the audio beside the number the pipeline logged. Those disagree more often than not: on the worked example below the pipeline logs 3151 ms and the caller waits 3399 ms, because the reply clip starts with 248 ms of non-speech.
 
+## Install
+
+```bash
+pip install git+https://github.com/ByteTrooper/voicecheck
+voicecheck checks
+```
+
+That is the whole install: standard library only, no API key, no account, nothing to run alongside it. The package is named `voicecheck-mcp` because `voicecheck` on PyPI belongs to another project; the command is still `voicecheck`.
+
 ## Run it
 
 ```bash
-python3 -m pytest -q          # 69 tests, including a real MCP client over stdio
-python3 -m voicecheck run examples/sarvam-loop/trace.json
-python3 -m voicecheck run examples/barge-in/trace.json
-python3 -m voicecheck compare --before old/ --after new/
+voicecheck run examples/sarvam-loop/trace.json
+voicecheck run examples/barge-in/trace.json
+voicecheck compare --before old/ --after new/ --fail-on-regression
+python3 -m pytest -q          # 87 tests, including a real MCP client over stdio
 python3 examples/make_barge_in_case.py     # rebuild the barge-in case from the real clips
 ```
 
-As an MCP server, in a client's config:
+As an MCP server:
+
+```bash
+voicecheck mcp
+```
+
+or in a client's config:
 
 ```json
-{"mcpServers": {"voicecheck": {
-  "command": "python3", "args": ["-m", "voicecheck.server"],
-  "cwd": "/path/to/voicecheck"}}}
+{"mcpServers": {"voicecheck": {"command": "voicecheck", "args": ["mcp"]}}}
 ```
 
 | MCP tool | what it does |
 | --- | --- |
 | `list_checks` | the checks and the question each one answers |
 | `explain_check` | what one check looks at, needs, and cannot see |
+| `ingest_trace` | a Vapi export in, the trace this server scores out, with what the export did not carry |
 | `evaluate_trace` | one trace in, a markdown report out |
 | `evaluate_traces` | several traces, one report, totals |
 | `compare_traces` | before/after: which checks changed, which are still failing |
 
 The report is also returned as structured data, so an agent can act on the findings instead of re-reading the prose.
+
+## Point it at a call you already have
+
+Most teams do not need another place to run their agent. They need the calls they already made to be checked, on a machine they control. `ingest` maps a platform export onto the trace format, and says what it could not carry.
+
+```bash
+voicecheck ingest call.json --from vapi --out traces/
+voicecheck run traces/vapi-call-001.json
+```
+
+Real output, on a synthetic export built from Vapi's documented message shape:
+
+```
+call.json -> traces/vapi-call-001.json
+  4 turns, 1 tool calls
+  dropped: message 3: tool result, which is not a spoken turn
+  recording: https://example.invalid/call-001-stereo.wav
+    download it and pass --audio to have barge-in measured on the file
+  a Vapi export carries no expectations, so script, barge-in and latency are checked and tool arguments and required phrases are not; pass --expect with a JSON file to add them
+
+score it: voicecheck run traces/vapi-call-001.json
+```
+
+What the mapping does: `user` and `bot` become `caller` and `agent`, `secondsFromStart` and `duration` become milliseconds, `toolCalls` arguments are parsed from the JSON string Vapi sends, and tool results are dropped as non-speech. What it cannot do: a Vapi export carries no expectations and no recording file, only a URL, so both are named rather than invented. Retell is next and not built yet; `--from retell` says so.
+
+## Fail a CI run
+
+```bash
+voicecheck compare --before traces-yesterday/ --after traces-today/ --fail-on-regression
+```
+
+Exit 0 when nothing got worse, 1 when a case regressed or went missing. Real output from a deliberately broken copy of the worked example, with the pincode the agent sent changed from `560034` to `560035`:
+
+```
+regressions:
+  sarvam-loop-hinglish-01  tool_arguments: pass -> fail
+  sarvam-loop-hinglish-01  new finding  tool_arguments: pincode is wrong: the caller said '560034', the agent sent '560035'
+  failing checks rose from 2 to 3
+```
+
+The same two lines as a CI step:
+
+```yaml
+- run: pip install git+https://github.com/ByteTrooper/voicecheck
+- run: voicecheck compare --before baseline/ --after traces/ --fail-on-regression
+```
 
 ## The worked example
 
