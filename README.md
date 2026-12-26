@@ -2,16 +2,17 @@
 
 [![tests](https://github.com/ByteTrooper/voicecheck/actions/workflows/ci.yml/badge.svg)](https://github.com/ByteTrooper/voicecheck/actions/workflows/ci.yml)
 
-An MCP server that scores a voice agent's call traces on the four things a transcript hides:
+An MCP server that scores a voice agent's call traces on the things a transcript hides:
 
 - **which script the agent actually spoke** — a Hindi caller answered in Latin script gets read by the TTS as English;
 - **whether the tool call carried the arguments the caller gave** — `५६००३४` and `पाँच छह शून्य शून्य तीन चार` are `560034`, and a pincode that arrives in the wrong numerals is a booking that fails downstream;
-- **whether the agent stopped when the caller cut in** — overlap in milliseconds, not a vibe;
-- **how long the caller waited for the first word** — p50, p90 and worst, cross-checked against the recording.
+- **whether the agent stopped when the caller cut in** — overlap in milliseconds, measured on the recording when the call has one channel per side, inferred when it has one;
+- **how long the caller waited for the first word** — p50, p90 and worst, cross-checked against the recording;
+- **whether the reply answered the question** — a caller who asked how many days and heard "ठीक है, नोट कर लिया" was not answered, and a transcript cannot tell the difference.
 
 The checks are deterministic. There is no model judge, no network call, and no score out of 100: a check either finds something a person can act on, or it says it had nothing to look at.
 
-It runs on the Python standard library. Five modules, no dependencies, and you can read all of it in an afternoon.
+It runs on the Python standard library. No dependencies, and you can read all of it in an afternoon.
 
 ## The checks
 
@@ -19,8 +20,9 @@ It runs on the Python standard library. Five modules, no dependencies, and you c
 | --- | --- | --- |
 | `script` | Did the agent answer in the caller's language and script? | turns with text |
 | `tool_arguments` | Did the tool calls carry the arguments the caller actually gave? | `tool_calls` in the trace and in `expect` |
-| `barge_in` | When the caller cut in, did the agent stop? | turn timings that include overlaps |
-| `latency` | How long did the caller wait between their last word and the agent's first? | turn timings, optionally audio |
+| `barge_in` | When the caller cut in, did the agent stop? | turn timings, plus a recording to confirm them: two channels, or two voices that differ enough |
+| `latency` | How long did the caller wait between their last word and the agent's first? | turn timings; optionally audio, and stage events for a streaming pipeline |
+| `answer` | Did the reply answer what the caller asked, not just sound like it? | caller turns with text; `expect.answers` to declare a question the words do not give away |
 | `content` | Did the agent say what the case requires and nothing it forbids? | `must_say` / `must_not_say` |
 
 A check that cannot see what it needs reports `skip` with the reason, instead of passing quietly. A warning is not a failure: a pincode that only matches after converting Devanagari numerals is the right value in the wrong form, and the report says exactly that.
@@ -57,12 +59,28 @@ One JSON file per call: turns with millisecond timings, the tool calls the agent
 
 `expect` is optional; without it the trace is still checked for script drift, barge-in and latency. `audio` is optional; with it, the logged timings are cross-checked against when sound actually starts.
 
+## A streamed reply
+
+A batch cascade adds STT, the model and TTS one after another, so the number it logs is the sum of three waits. A streaming pipeline pays the first token of each stage, and the caller hears the reply when the first audio arrives. A turn says which stages streamed:
+
+```json
+{"speaker": "agent", "text": "जी हाँ।", "start_ms": 2560, "end_ms": 3400,
+ "stream": {"caller_end_ms": 2000, "stt_final_ms": 2180,
+            "llm_first_token_ms": 2340, "tts_first_audio_ms": 2560}}
+```
+
+`latency` then reports the first word the caller hears - 560 ms here - with what each stage cost (STT 180 ms, model time-to-first-token 160 ms, TTS time-to-first-byte 220 ms), and holds it to `expect.stream_max_response_ms` (800 ms by default) rather than the batch limit. A trace that mixes streamed and batch replies says so instead of averaging two different things.
+
+With a recording, the report also prints the caller-felt number measured from the audio beside the number the pipeline logged. Those disagree more often than not: on the worked example below the pipeline logs 3151 ms and the caller waits 3399 ms, because the reply clip starts with 248 ms of non-speech.
+
 ## Run it
 
 ```bash
-python3 -m pytest -q          # 39 tests, including a real MCP client over stdio
+python3 -m pytest -q          # 69 tests, including a real MCP client over stdio
 python3 -m voicecheck run examples/sarvam-loop/trace.json
+python3 -m voicecheck run examples/barge-in/trace.json
 python3 -m voicecheck compare --before old/ --after new/
+python3 examples/make_barge_in_case.py     # rebuild the barge-in case from the real clips
 ```
 
 As an MCP server, in a client's config:
@@ -95,27 +113,38 @@ What the run found:
 | --- | --- | --- |
 | `script` | pass | Hindi in, Devanagari out; Telugu in, Telugu script out |
 | `tool_arguments` | pass | `date` resolved to `2026-12-28` from "parso", `pincode` and `phone` both arrived as ASCII digits from spoken words in two languages |
-| `barge_in` | pass, unmeasured | the loop is half-duplex, so no turn overlaps and there is nothing to judge |
-| `latency` | warn | p50 2212 ms, worst 3151 ms to the first word, plus 248 ms of non-speech at the start of the reply clip |
+| `barge_in` | pass, not measured | the loop is half-duplex and uses one TTS voice for both sides, so the mono split refuses (60% held-out accuracy); see `examples/barge-in` for the case that can be measured |
+| `latency` | warn | the pipeline logs p50 2212 ms, worst 3151 ms; the recording says the caller waits p50 2331 ms, worst 3399 ms, because the reply clip starts with 248 ms of non-speech |
+| `answer` | **fail** | "रिफंड कितने दिन में आ जाएगा?" was answered with "ठीक है, नोट कर लिया" - a duration was asked for and none was given |
 | `content` | **fail** | the agent moved the appointment without ever reading the pincode back |
 
 That failure is the point of the repo. The tool call was correct, the language was right, and the call still left a caller unable to tell whether the pincode was heard. A transcript would show a happy conversation.
 
 Two honest notes about this example:
 
-- **The latency is a batch number, not a product number.** This loop waits for STT to finish, then the model, then TTS: 2.2–3.2 s. A streaming pipeline would not pay that, so the case's limit is set to 4 s for this loop. Do not quote this as what a streaming voice agent does.
-- **The third reply does not answer the question.** The agent said "ठीक है, नोट कर लिया" to "रिफंड कितने दिन में आ जाएगा?" and voicecheck does not catch it. `content` is a grep, not a judge; it can prove a phrase was said or forbidden, not that an answer answered anything.
+- **The latency is a batch number, not a product number.** This loop waits for STT to finish, then the model, then TTS: 2.2–3.2 s logged, 2.3–3.4 s as the caller hears it. The trace carries no stream events, so the report gives the batch number and says that is what it is; the case's limit is set to 4 s for this loop. The streaming path is measured from a pipeline's own stage events, and there is a test for it but no example: a streaming STT that runs offline on this machine does not exist, and a streaming number I could not measure is worse than one I can.
+- **The third reply does not answer the question, and that is now a failure.** The agent said "ठीक है, नोट कर लिया" to "रिफंड कितने दिन में आ जाएगा?". `content` still cannot see it - it is a grep, and the phrase it was told to require was not the missing thing - but `answer` reads the question for what it asks for (a duration, a date, an amount, a yes or a no) and fails the reply that carries none of it. A reply that says it will find out is a warning: honest, but not an answer.
 
 ## What it does not do
 
-- **No diarisation.** Barge-in is judged from turn timings. A mono recording cannot tell you who spoke, so if your platform does not log turn boundaries, this check reports `skip`.
+- **No speaker recognition.** Two paths, and the honest limit of each is in the report. A recording with one channel per side is measured per channel, which is exact and needs no model. A mono recording is split by spectral profile, learned from the trace's own non-overlapping turns, and that split scores itself on speech it was not built from: under 85% it refuses and says so, because the same voice on both sides of a call is common and a coin flip with a decimal point is worse than a `skip`.
 - **No model-based language ID.** Script is counted from Unicode ranges, and romanised Hindi/Telugu is spotted with a small word list. Heavy code-mixing inside one sentence can be misread, and a language written in the same script as another (Hindi vs Marathi in Devanagari) is not told apart.
 - **Numeral normalisation covers Devanagari and Telugu.** Bengali, Tamil, Kannada and Gujarati numerals are not mapped yet; each is one line in `normalize.py`.
 - **Name matching is a consonant skeleton**, so "Harshith", "Harshit" and "हर्षित" agree. Two genuinely different names can collide, which is why that match is reported as a warning, not a pass.
+- **The answer check reads shapes, not meaning.** A number next to a unit answers a duration question; it does not make the number right, and a reply that answers a yes-or-no question without saying yes or no is a warning rather than a failure, because "the slot is taken" answers "is the slot free?". Where and who questions are left unjudged.
 - **No prosody, no audio quality, no ASR word error rate.** It reads energy, not speech.
-- **No per-stage latency** unless your trace carries it. The report says what the caller waited, not whether STT, the model or TTS ate it.
+- **No per-stage latency unless the trace carries stream events.** Without them the report says what the caller waited, not whether STT, the model or TTS ate it. With them it reports each stage, but it still cannot see inside a stage: a 300 ms model time-to-first-token is a number, not a diagnosis.
 
-## Why these four checks
+## Who was talking
+
+Barge-in is the one check that needs to know who made a sound, not just that a sound happened. Two ways in, and the report always says which one it used:
+
+- **A recording with one channel per side** (what a platform that records both legs gives you). Each channel is measured on its own, so an overlap is a fact about the file: start, length, and how long the agent kept talking after the caller started. `expect.channels` names the mapping, defaulting to caller on 0 and agent on 1.
+- **A mono recording.** The trace's own non-overlapping turns label the speech they contain, three one-pole filters turn each 20 ms frame into a low/mid/high energy profile, and every frame is projected onto the line between the two profiles: at one end only the caller, at the other only the agent, in between both. Before any of that is trusted, the profiles are scored on held-out solo speech; below 85% the split refuses, because two similar voices produce two profiles that mean nothing.
+
+`examples/barge-in/` is the case that shows the measurement: real Sarvam TTS voices, the caller on the left channel and the agent on the right, re-cut so the caller talks over the agent - something the half-duplex loop behind the main example cannot produce. The report finds 2120 ms of both voices at once and the agent still talking 2200 ms after the caller cut in.
+
+## Why these checks
 
 I work on Indic voice agents: Hinglish callers, Telugu digits read out loud, tool calls that book things. The failures I kept seeing were not "the bot said something silly". They were a correct-sounding call where the pincode arrived in the wrong numerals, a Hindi caller answered in Latin script, an agent that talked over an interruption, and a caller waiting in silence long enough to hang up. None of those show up in a transcript, and all of them are measurable from a trace.
 
