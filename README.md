@@ -2,6 +2,8 @@
 
 [![tests](https://github.com/ByteTrooper/voicecheck/actions/workflows/ci.yml/badge.svg)](https://github.com/ByteTrooper/voicecheck/actions/workflows/ci.yml)
 
+Score a call you already recorded, on your own machine, with no account and no model in the loop: the recording is evidence, and every check either finds something a person can act on or says it had nothing to look at.
+
 An MCP server that scores a voice agent's call traces on the things a transcript hides:
 
 - **which script the agent actually spoke** — a Hindi caller answered in Latin script gets read by the TTS as English;
@@ -137,7 +139,15 @@ call.json -> traces/vapi-call-001.json
 score it: voicecheck run traces/vapi-call-001.json
 ```
 
-What the mapping does: `user` and `bot` become `caller` and `agent`, `secondsFromStart` and `duration` become milliseconds, `toolCalls` arguments are parsed from the JSON string Vapi sends, and tool results are dropped as non-speech. What it cannot do: a Vapi export carries no expectations and no recording file, only a URL, so both are named rather than invented. Retell is next and not built yet; `--from retell` says so.
+What the mapping does: `user` and `bot` become `caller` and `agent`, `secondsFromStart` and `duration` become milliseconds, `toolCalls` arguments are parsed from the JSON string Vapi sends, and tool results are dropped as non-speech. What it cannot do: a Vapi export carries no expectations and no recording file, only a URL, so both are named rather than invented.
+
+Retell works the same way, and has one thing Vapi does not: it times every word, so turn boundaries are exact, and it marks interrupted turns, which barge-in can use without the recording.
+
+```bash
+voicecheck ingest call.json --from retell --out traces/
+```
+
+Both adapters were written against the platforms' documented fields and tested against synthetic exports built from those fields, not against a real call from either platform. The README says that here because it matters: a mapping that has never met a real export may still be wrong in a way a fixture cannot show.
 
 ## Fail a CI run
 
