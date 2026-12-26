@@ -154,8 +154,8 @@ def main(argv: list[str] | None = None) -> int:
 
     ing = sub.add_parser("ingest", help="turn a platform call export into a trace")
     ing.add_argument("paths", nargs="+")
-    ing.add_argument("--from", dest="from_", default="vapi", choices=["vapi"],
-                     help="which platform exported the call (vapi today, retell next)")
+    ing.add_argument("--from", dest="from_", default="vapi", choices=["vapi", "retell"],
+                     help="which platform exported the call")
     ing.add_argument("--out", default=".", help="directory to write the trace into")
     ing.add_argument("--audio", help="a downloaded recording to score barge-in against")
     ing.add_argument("--json", action="store_true")
