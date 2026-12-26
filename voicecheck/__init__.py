@@ -7,4 +7,4 @@ when the caller cut in, and how long the caller waited for the first word.
 from .checks import CHECKS, DEFAULTS, evaluate  # noqa: F401
 from .trace import Trace, TraceError, load  # noqa: F401
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
