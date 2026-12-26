@@ -13,6 +13,7 @@ import json
 import sys
 
 from . import checks as checks_mod
+from . import ingest as ingest_mod
 from . import report as report_mod
 from . import trace as trace_mod
 
@@ -54,6 +55,20 @@ TOOLS = [
             "type": "object",
             "properties": {"paths": {"type": "array", "items": {"type": "string"}}},
             "required": ["paths"],
+        },
+    },
+    {
+        "name": "ingest_trace",
+        "description": ("Turn a platform call export (Vapi or Retell) into the trace this server "
+                        "scores, without writing it to disk. Returns the trace and what the export "
+                        "did not carry, such as a recording or expectations."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "platform": {"type": "string", "enum": list(ingest_mod.PLATFORMS)},
+                "call": {"type": "object", "description": "The call export, as JSON."},
+            },
+            "required": ["platform", "call"],
         },
     },
     {
@@ -154,6 +169,23 @@ def call_tool(name: str, args: dict) -> tuple[str, dict | None]:
         total = {k: sum(r["summary"][k] for r in reports) for k in ("fail", "warn", "pass", "skip")}
         text += f"\n\n**{len(reports)} trace(s): {total['fail']} fail · {total['warn']} warn**"
         return text, {"reports": reports, "summary": total}
+
+    if name == "ingest_trace":
+        platform = args.get("platform")
+        call = args.get("call")
+        if not isinstance(call, dict):
+            raise ToolError("call must be the export object itself")
+        try:
+            trace, notes = ingest_mod.ingest(platform, call)
+        except ingest_mod.IngestError as exc:
+            raise ToolError(str(exc)) from exc
+        summary = (f"{notes['turns']} turns, {notes['tool_calls']} tool calls from {notes['platform']}. "
+                   f"{notes['expectations']}.")
+        if notes.get("audio_url"):
+            summary += f" Recording: {notes['audio_url']} (download it to score barge-in on the file)."
+        if notes["dropped"]:
+            summary += " Dropped: " + "; ".join(notes["dropped"])
+        return summary, {"trace": trace, "notes": notes}
 
     if name == "compare_traces":
         before, after = args.get("before"), args.get("after")
