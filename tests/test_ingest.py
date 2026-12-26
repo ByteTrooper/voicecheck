@@ -98,10 +98,89 @@ def test_expectations_are_declared_missing():
     assert "no expectations" in notes["expectations"]
 
 
-def test_retell_says_it_is_not_built_yet():
+def retell_call(**overrides):
+    call = {
+        "call_id": "retell-call-001",
+        "agent_name": "appointment-agent",
+        "start_timestamp": 1766232000000,
+        "duration_ms": 21000,
+        "recording_url": "https://example.invalid/retell.wav",
+        "transcript_with_tool_calls": [
+            {"role": "agent", "content": "नमस्ते", "words": [
+                {"word": "नमस्ते", "start": 0.5, "end": 1.1}]},
+            {"role": "user", "content": "मेरा पिन कोड पाँच छह शून्य शून्य तीन चार है", "words": [
+                {"word": "मेरा", "start": 2.0, "end": 2.4},
+                {"word": "है", "start": 6.0, "end": 6.3}]},
+            {"role": "agent", "content": "ठीक है", "words": [
+                {"word": "ठीक", "start": 7.5, "end": 8.0}],
+             "tool_calls": [{"name": "update_pincode",
+                             "arguments": {"pincode": "560034"}}]},
+        ],
+    }
+    call.update(overrides)
+    return call
+
+
+def test_retell_word_timings_become_turn_timings():
+    trace, notes = ingest("retell", retell_call())
+    assert [t["speaker"] for t in trace["turns"]] == ["agent", "caller", "agent"]
+    assert trace["turns"][1]["start_ms"] == 2000
+    assert trace["turns"][1]["end_ms"] == 6300
+    assert notes["turns"] == 3
+
+
+def test_retell_interrupted_turn_is_carried_over():
+    call = retell_call()
+    call["transcript_with_tool_calls"][2]["metadata"] = {"interrupted": True}
+    trace, _notes = ingest("retell", call)
+    assert trace["turns"][2]["interrupted"] is True
+
+
+def test_retell_tool_calls_attach_to_the_agent_turn_before_them():
+    trace, notes = ingest("retell", retell_call())
+    assert notes["tool_calls"] == 1
+    assert trace["tool_calls"][0] == {"name": "update_pincode",
+                                      "arguments": {"pincode": "560034"}, "turn": 0}
+
+
+def test_retell_tool_call_in_the_flat_shape_is_read():
+    call = retell_call()
+    call["transcript_with_tool_calls"][2].pop("tool_calls")
+    call["transcript_with_tool_calls"][2]["tool_name"] = "update_pincode"
+    call["transcript_with_tool_calls"][2]["arguments"] = "{\"pincode\": \"560034\"}"
+    trace, _notes = ingest("retell", call)
+    assert trace["tool_calls"][0]["arguments"] == {"pincode": "560034"}
+
+
+def test_retell_entry_without_word_timings_is_dropped():
+    call = retell_call()
+    call["transcript_with_tool_calls"].append({"role": "user", "content": "hello"})
+    trace, notes = ingest("retell", call)
+    assert len(trace["turns"]) == 3
+    assert any("no word timings" in line for line in notes["dropped"])
+
+
+def test_retell_recording_is_reported_as_a_url():
+    trace, notes = ingest("retell", retell_call())
+    assert "audio" not in trace
+    assert notes["audio_url"] == "https://example.invalid/retell.wav"
+
+
+def test_retell_without_a_transcript_is_refused():
     with pytest.raises(IngestError) as exc:
-        ingest("retell", {})
-    assert "not built yet" in str(exc.value)
+        ingest("retell", {"call_id": "x"})
+    assert "transcript_object" in str(exc.value)
+
+
+def test_retell_trace_loads_and_scores(tmp_path):
+    from voicecheck import checks, trace as trace_mod
+
+    trace, _notes = ingest("retell", retell_call())
+    path = tmp_path / "retell-call-001.json"
+    path.write_text(json.dumps(trace, ensure_ascii=False), encoding="utf-8")
+    report = checks.evaluate(trace_mod.load(path))
+    assert report["call_id"] == "retell-call-001"
+    assert "script" in report["checks"]
 
 
 def test_unknown_platform_is_named():
