@@ -3,9 +3,10 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "voicecheck"
-version = "0.1.0"
+name = "voicecheck-mcp"
+version = "0.2.0"
 description = "Deterministic evals for voice agents, served over the Model Context Protocol"
+keywords = ["voice-agents", "evals", "mcp", "testing", "indic"]
 readme = "README.md"
 requires-python = ">=3.9"
 license = {text = "MIT"}
