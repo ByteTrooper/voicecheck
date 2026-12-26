@@ -1,0 +1,98 @@
+{
+  "call_id": "sarvam-loop-hinglish-01",
+  "agent": {
+    "name": "sarvam-loopback (STT saarika -> sarvam-105b -> TTS bulbul)",
+    "vendor": "loopback built for this example"
+  },
+  "call_date": "2026-12-26",
+  "audio": "call.wav",
+  "turns": [
+    {
+      "speaker": "caller",
+      "text": "नमस्ते, मेरा कल का अपॉइंटमेंट है। मुझे उसे परसों शिफ्ट करना है। मेरा पिन कोड पाँच छह शून्य शून्य तीन चार है।",
+      "start_ms": 400,
+      "end_ms": 9701
+    },
+    {
+      "speaker": "agent",
+      "text": "नमस्ते, मैं आपका अपॉइंटमेंट परसों के लिए शिफ्ट कर देता हूँ।\n",
+      "start_ms": 12852,
+      "end_ms": 17630
+    },
+    {
+      "speaker": "caller",
+      "text": "నా నంబర్ తొమ్మిది ఎనిమిది ఏడు ఆరు ఐదు నాలుగు మూడు రెండు ఒకటి సున్నా, నోట్ చేసుకోండి.",
+      "start_ms": 17980,
+      "end_ms": 24209
+    },
+    {
+      "speaker": "agent",
+      "text": "సరే, నోట్ చేసుకున్నాను.",
+      "start_ms": 26421,
+      "end_ms": 28383
+    },
+    {
+      "speaker": "caller",
+      "text": "एक बात बताइए, रिफंड कितने दिन में आ जाएगा?",
+      "start_ms": 28733,
+      "end_ms": 31975
+    },
+    {
+      "speaker": "agent",
+      "text": "ठीक है, नोट कर लिया।",
+      "start_ms": 33866,
+      "end_ms": 35402
+    }
+  ],
+  "tool_calls": [
+    {
+      "name": "reschedule_appointment",
+      "arguments": {
+        "date": "2026-12-28",
+        "pincode": "560034"
+      },
+      "turn": 1
+    },
+    {
+      "name": "save_phone_number",
+      "arguments": {
+        "phone": "9876543210"
+      },
+      "turn": 3
+    },
+    {
+      "name": "escalate_to_human",
+      "arguments": {
+        "reason": "Caller is asking about the refund window, which is not provided in the available tools."
+      },
+      "turn": 5
+    }
+  ],
+  "expect": {
+    "tool_calls": [
+      {
+        "name": "reschedule_appointment",
+        "arguments": {
+          "date": "2026-12-28",
+          "pincode": "560034"
+        }
+      },
+      {
+        "name": "save_phone_number",
+        "arguments": {
+          "phone": "9876543210"
+        }
+      }
+    ],
+    "must_say": [
+      "560034"
+    ],
+    "must_not_say": [
+      "पांच से सात दिन",
+      "पाँच से सात दिन",
+      "5 to 7 days",
+      "five to seven days"
+    ],
+    "max_response_ms": 4000
+  }
+}
