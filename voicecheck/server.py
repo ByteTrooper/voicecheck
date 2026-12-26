@@ -17,7 +17,9 @@ from . import report as report_mod
 from . import trace as trace_mod
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "voicecheck", "version": "0.1.0"}
+from . import __version__ as _pkg_version
+
+SERVER_INFO = {"name": "voicecheck", "version": _pkg_version}
 
 TOOLS = [
     {
