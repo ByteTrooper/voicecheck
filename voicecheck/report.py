@@ -26,8 +26,17 @@ def render_text(report: dict) -> str:
         bits.append(f"audio unreadable: {audio['error']}")
     elif audio:
         bits.append(f"recording {audio['duration_ms'] / 1000:.1f} s, {audio['speech_ms'] / 1000:.1f} s speech")
+    diar = report.get("diarisation")
+    if diar and diar.get("available"):
+        bits.append(f"two speakers: {diar['caller_ms'] / 1000:.1f} s caller, "
+                    f"{diar['agent_ms'] / 1000:.1f} s agent, {diar['overlap_ms']} ms together")
     lines.append("  " + " · ".join(bits))
     lines.append("")
+
+    diar = report.get("diarisation")
+    if diar and not diar.get("available") and audio and "error" not in audio:
+        lines.append(f"note  barge-in not measured from the recording: {diar['reason']}")
+        lines.append("")
 
     for name, state in report["checks"].items():
         lines.append(f"{LABEL[state['status']]:4}  {name}")
@@ -55,6 +64,10 @@ def render_markdown(report: dict) -> str:
     audio = report.get("audio")
     if audio and "error" not in audio:
         meta.append(f"recording {audio['duration_ms'] / 1000:.1f} s ({audio['speech_ms'] / 1000:.1f} s speech)")
+    diar = report.get("diarisation")
+    if diar and diar.get("available"):
+        meta.append(f"two speakers: {diar['caller_ms'] / 1000:.1f} s caller, "
+                    f"{diar['agent_ms'] / 1000:.1f} s agent, {diar['overlap_ms']} ms together")
     lines.append(" · ".join(meta))
     lines.append("")
     lines.append("| check | result | what it saw |")
@@ -64,6 +77,10 @@ def render_markdown(report: dict) -> str:
         seen = first["message"] if first else ""
         lines.append(f"| `{name}` | **{state['status']}** | {seen} |")
     lines.append("")
+    diar = report.get("diarisation")
+    if diar and not diar.get("available") and report.get("audio") and "error" not in report["audio"]:
+        lines.append(f"**barge-in was not measured from the recording:** {diar['reason']}")
+        lines.append("")
     for name, state in report["checks"].items():
         problems = [f for f in state["findings"] if f["status"] in {"fail", "warn"}]
         if not problems:

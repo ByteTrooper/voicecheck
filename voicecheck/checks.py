@@ -5,10 +5,13 @@ plus the evidence it came from, so nobody has to re-derive why it fired.
 """
 from __future__ import annotations
 
+import array
 import statistics
 from dataclasses import dataclass, field
 
+from . import answers as answers_mod
 from . import audio as audio_mod
+from . import diarise as diarise_mod
 from . import normalize
 from .trace import Trace, Turn, latin_share, script_of
 
@@ -16,6 +19,7 @@ STATUS_ORDER = {"fail": 3, "warn": 2, "pass": 1, "skip": 0}
 
 DEFAULTS = {
     "max_response_ms": 1200,      # caller stops talking -> agent starts talking
+    "stream_max_response_ms": 800,  # the same, for a pipeline that streams
     "barge_yield_ms": 400,        # caller cuts in -> agent stops
     "code_mix_delta": 0.35,       # how far the agent's English share may drift from the caller's
     "min_overlap_ms": 60,         # ignore rounding-level overlap
@@ -272,7 +276,8 @@ _ACKS = ("haan", "haanji", "ji", "theek", "thik", "okay", "ok", "sorry", "one se
          "ek second", "suniye", "avunu", "sare", "sari")
 
 
-def check_barge_in(trace: Trace, opts: dict) -> list[Finding]:
+def check_barge_in(trace: Trace, opts: dict,
+                   diarisation: "diarise_mod.Diarisation | None" = None) -> list[Finding]:
     yield_limit = int(trace.expect.get("barge_in", {}).get("yield_ms", opts["barge_yield_ms"]))
     findings: list[Finding] = []
     problems = 0
@@ -323,18 +328,148 @@ def check_barge_in(trace: Trace, opts: dict) -> list[Finding]:
                     "the agent acknowledged the interruption before answering",
                     after.index, {"reply": after.text[:80]}))
 
+    measured = _barge_in_from_audio(trace, diarisation, yield_limit, overlaps)
+
     if overlaps == 0:
         if trace.expect.get("barge_in"):
             return [Finding("barge_in", "skip",
-                            "the case expects a barge-in, but no turn overlaps in this trace")]
-        return [Finding("barge_in", "pass", "no overlapping turns in this call")]
+                            "the case expects a barge-in, but no turn overlaps in this trace")] + measured
+        return [Finding("barge_in", "pass", "no overlapping turns in this call")] + measured
 
     if problems == 0 and not any(f.status == "fail" for f in findings):
         findings.append(Finding("barge_in", "pass", f"{overlaps} overlap(s), all handled inside the limit"))
+    return findings + measured
+
+
+def _barge_in_from_audio(trace: Trace, diarisation, yield_limit: int,
+                        timing_overlaps: int) -> list[Finding]:
+    """What the recording says about who spoke over whom.
+
+    Turn timings are the platform's own claim about when each speaker was
+    talking. A diarised recording is evidence: it can show an overlap the
+    timings deny, and it can show the timings' overlap never happened.
+    """
+    if diarisation is None:
+        return []
+    if not diarisation.available:
+        if not trace.audio:
+            return []
+        return [Finding("barge_in", "skip",
+                        f"barge-in could not be measured in the recording: {diarisation.reason}",
+                        None, {"diarisation": diarisation.reason})]
+
+    findings: list[Finding] = []
+    for overlap in diarisation.overlaps[:5]:
+        kept = overlap["agent_after_caller_ms"]
+        where = f"{overlap['start_ms'] / 1000:.1f} s"
+        if kept > yield_limit:
+            findings.append(Finding(
+                "barge_in", "fail",
+                f"the recording has both voices at once for {overlap['ms']} ms at {where}, "
+                f"and the agent kept talking {kept} ms after the caller cut in "
+                f"(limit {yield_limit} ms)",
+                None, {"measured_overlap_ms": overlap["ms"],
+                       "agent_after_caller_ms": kept, "yield_limit_ms": yield_limit,
+                       "at_ms": overlap["start_ms"]}))
+        else:
+            findings.append(Finding(
+                "barge_in", "pass",
+                f"the caller cut in at {where} and the agent stopped {kept} ms later "
+                f"({overlap['ms']} ms of overlap, measured in the recording)",
+                None, {"measured_overlap_ms": overlap["ms"], "agent_after_caller_ms": kept}))
+
+    if not diarisation.overlaps:
+        findings.append(Finding(
+            "barge_in", "pass",
+            f"measured in the recording: no moment in {diarisation.frames * 20 / 1000:.1f} s has "
+            f"both speakers active ({diarisation.caller_ms / 1000:.1f} s caller, "
+            f"{diarisation.agent_ms / 1000:.1f} s agent)",
+            None, {"measured_overlap_ms": 0, "caller_ms": diarisation.caller_ms,
+                   "agent_ms": diarisation.agent_ms}))
+
+    if timing_overlaps == 0 and diarisation.overlaps:
+        findings.append(Finding(
+            "barge_in", "warn",
+            f"the logged turn timings show no overlap, but the recording has "
+            f"{diarisation.overlap_ms} ms of both speakers at once; the timings are wrong",
+            None, {"logged_overlaps": 0, "measured_overlap_ms": diarisation.overlap_ms}))
+    elif timing_overlaps > 0 and not diarisation.overlaps:
+        findings.append(Finding(
+            "barge_in", "warn",
+            "the turn timings claim an overlap the recording does not have; "
+            "check which one the platform actually logged",
+            None, {"logged_overlaps": timing_overlaps, "measured_overlap_ms": 0}))
     return findings
 
 
 # --- latency ----------------------------------------------------------------
+
+
+def _stream_findings(trace: Trace, opts: dict) -> list[Finding]:
+    """First-word latency from a streaming pipeline's own stage events.
+
+    A batch cascade adds up STT, the model and TTS one after another. A streaming
+    pipeline pays the first token of each stage, and the caller hears the reply
+    as soon as the first audio arrives - so the number to hold it to is the time
+    from the caller's last word to the first audio, stage by stage.
+    """
+    streamed = [t for t in trace.agent_turns if t.stream]
+    if not streamed:
+        return []
+
+    limit = int(trace.expect.get("stream_max_response_ms", opts["stream_max_response_ms"]))
+    rows: list[dict] = []
+    for turn in streamed:
+        events = turn.stream
+        caller = _caller_before(trace, turn)
+        caller_end = events.get("caller_end_ms", caller.end_ms if caller else None)
+        first_audio = events.get("tts_first_audio_ms")
+        if caller_end is None or first_audio is None:
+            continue
+        row = {"turn": turn.index, "caller_end_ms": caller_end, "first_word_ms": first_audio - caller_end}
+        if "stt_final_ms" in events:
+            row["stt_ms"] = events["stt_final_ms"] - caller_end
+        if "stt_final_ms" in events and "llm_first_token_ms" in events:
+            row["model_ttft_ms"] = events["llm_first_token_ms"] - events["stt_final_ms"]
+        if "llm_first_token_ms" in events:
+            row["tts_ttfb_ms"] = first_audio - events["llm_first_token_ms"]
+        rows.append(row)
+
+    if not rows:
+        return []
+
+    values = [r["first_word_ms"] for r in rows]
+    p50 = int(statistics.median(values))
+    p90 = int(sorted(values)[min(len(values) - 1, int(round(0.9 * (len(values) - 1))))])
+    worst = max(rows, key=lambda r: r["first_word_ms"])
+
+    findings: list[Finding] = []
+    stages = ", ".join(f"{k.replace('_ms', '').replace('_', ' ')} {worst[k]} ms"
+                       for k in ("stt_ms", "model_ttft_ms", "tts_ttfb_ms") if k in worst)
+    detail = f" (worst turn {worst['turn']}: {stages})" if stages else ""
+    if worst["first_word_ms"] > limit:
+        findings.append(Finding(
+            "latency", "fail",
+            f"streaming first word: p50 {p50} ms, p90 {p90} ms, worst {worst['first_word_ms']} ms, "
+            f"{worst['first_word_ms'] - limit} ms over the {limit} ms streaming limit{detail}",
+            worst["turn"], {"streaming": True, "p50_ms": p50, "p90_ms": p90,
+                            "max_ms": worst["first_word_ms"], "limit_ms": limit, "turns": rows}))
+    else:
+        findings.append(Finding(
+            "latency", "pass",
+            f"streaming first word: p50 {p50} ms, p90 {p90} ms, worst {worst['first_word_ms']} ms "
+            f"(limit {limit} ms){detail}",
+            worst["turn"], {"streaming": True, "p50_ms": p50, "p90_ms": p90,
+                            "max_ms": worst["first_word_ms"], "limit_ms": limit, "turns": rows}))
+
+    batch_turns = [t for t in trace.agent_turns if not t.stream]
+    if batch_turns:
+        findings.append(Finding(
+            "latency", "warn",
+            f"{len(batch_turns)} of {len(trace.agent_turns)} replies have no stage events, so their "
+            f"number is a batch cascade and is not comparable to the streaming one",
+            None, {"streamed_turns": len(streamed), "batch_turns": len(batch_turns)}))
+    return findings
 
 
 def check_latency(trace: Trace, opts: dict, segments: list[tuple[int, int]] | None = None) -> list[Finding]:
@@ -373,20 +508,39 @@ def check_latency(trace: Trace, opts: dict, segments: list[tuple[int, int]] | No
                 agent_turn.index, {"gap_ms": gap}))
 
     if segments is not None:
+        heard: list[tuple[Turn, int, int, int]] = []
         for caller, agent_turn, gap in gaps:
             audible = audio_mod.first_sound_after(segments, caller.end_ms)
             if audible is None:
                 continue
             audio_gap = audible - caller.end_ms
             lead_in = audible - agent_turn.start_ms
-            if audio_gap - gap > 200:
-                findings.append(Finding(
-                    "latency", "warn",
-                    f"the trace says {gap} ms, but the caller hears silence for {audio_gap} ms: "
-                    f"the reply starts with {lead_in} ms of non-speech before the first word",
-                    agent_turn.index, {"logged_gap_ms": gap, "audio_gap_ms": audio_gap,
-                                       "lead_in_ms": lead_in}))
-                break
+            heard.append((agent_turn, audio_gap, gap, lead_in))
+        late = [h for h in heard if h[1] - h[2] > 200]
+        if late:
+            agent_turn, audio_gap, gap, lead_in = max(late, key=lambda h: h[1] - h[2])
+            findings.append(Finding(
+                "latency", "warn",
+                f"the trace says {gap} ms, but the caller hears silence for {audio_gap} ms: "
+                f"the reply starts with {lead_in} ms of non-speech before the first word",
+                agent_turn.index, {"logged_gap_ms": gap, "audio_gap_ms": audio_gap,
+                                   "lead_in_ms": lead_in,
+                                   "turns_off_by_more_than_200ms": len(late)}))
+        if heard:
+            heard_values = [h[1] for h in heard]
+            logged_values = [h[2] for h in heard]
+            findings.append(Finding(
+                "latency", "pass",
+                f"caller-felt first word, measured in the recording: p50 "
+                f"{int(statistics.median(heard_values))} ms, worst {max(heard_values)} ms "
+                f"(the pipeline logged p50 {int(statistics.median(logged_values))} ms, "
+                f"worst {max(logged_values)} ms over {len(heard)} turn(s))",
+                None, {"audio_p50_ms": int(statistics.median(heard_values)),
+                       "audio_max_ms": max(heard_values),
+                       "logged_p50_ms": int(statistics.median(logged_values)),
+                       "logged_max_ms": max(logged_values)}))
+
+    findings.extend(_stream_findings(trace, opts))
 
     if not any(f.status in {"fail", "warn"} for f in findings):
         findings.append(Finding(
@@ -394,8 +548,90 @@ def check_latency(trace: Trace, opts: dict, segments: list[tuple[int, int]] | No
             f"p50 {p50} ms, p90 {p90} ms, worst {worst[2]} ms (limit {limit} ms)"))
     findings.append(Finding(
         "latency", "pass",
-        f"caller-felt latency: p50 {p50} ms, p90 {p90} ms, worst {worst[2]} ms over {len(values)} turns",
+        f"logged turn gaps: p50 {p50} ms, p90 {p90} ms, worst {worst[2]} ms over {len(values)} turns",
         worst[1].index, {"p50_ms": p50, "p90_ms": p90, "max_ms": worst[2], "limit_ms": limit}))
+    return findings
+
+
+# --- answer -----------------------------------------------------------------
+
+_KIND_WORDS = {
+    "duration": "a number of days, hours or weeks",
+    "date": "a date or a day",
+    "amount": "an amount of money",
+    "yes_no": "a yes or a no",
+}
+
+
+def check_answer(trace: Trace, opts: dict) -> list[Finding]:
+    """Did the reply answer the question, or only sound like it did?
+
+    A case can declare its own questions with ``expect.answers`` -
+    ``[{"turn": 4, "kind": "duration"}]`` - for a caller whose wording does not
+    carry a cue word. Without that, the questions are read from the caller's own
+    turns and the reply that follows each one is judged.
+    """
+    declared = {}
+    for item in trace.expect.get("answers") or []:
+        if isinstance(item, dict) and isinstance(item.get("turn"), int):
+            declared[item["turn"]] = item.get("kind")
+
+    findings: list[Finding] = []
+    judged = 0
+    for caller in trace.caller_turns:
+        explicit = declared.get(caller.index, "auto")
+        if explicit == "auto" and not answers_mod.is_question(caller.text):
+            continue
+        reply_turn = next((a for a in trace.agent_turns if a.index > caller.index), None)
+        if reply_turn is None:
+            judged += 1
+            findings.append(Finding(
+                "answer", "fail",
+                "the caller asked something and the call ended without a reply",
+                caller.index, {"question": caller.text[:160]}))
+            continue
+
+        verdict = answers_mod.judge(caller.text, reply_turn.text, trace.call_date,
+                                    None if explicit in {None, "auto"} else explicit)
+        if verdict["status"] == "skip":
+            continue
+        judged += 1
+        kind = verdict["kind"]
+        wanted = _KIND_WORDS.get(kind, kind)
+        evidence = {"kind": kind, "question": caller.text[:160], "reply": reply_turn.text[:160]}
+        if verdict["status"] == "pass":
+            evidence["found"] = verdict.get("found", "")
+            findings.append(Finding(
+                "answer", "pass",
+                f"the caller asked for {wanted} and the reply carried it ({verdict.get('found', '')})",
+                reply_turn.index, evidence))
+        elif verdict["status"] == "warn" and verdict.get("deferred_with"):
+            evidence["deferred_with"] = verdict["deferred_with"]
+            findings.append(Finding(
+                "answer", "warn",
+                f"the caller asked for {wanted}; the reply did not answer it, it said it would "
+                f"find out ({verdict['deferred_with']!r})",
+                reply_turn.index, evidence))
+        elif verdict["status"] == "warn":
+            evidence["reason"] = verdict.get("reason", "")
+            findings.append(Finding(
+                "answer", "warn",
+                "the caller asked a yes-or-no question and the reply carries no yes and no no, "
+                "so whether it answered is not judged",
+                reply_turn.index, evidence))
+        else:
+            evidence["reason"] = verdict.get("reason", "")
+            findings.append(Finding(
+                "answer", "fail",
+                f"the caller asked for {wanted} and the reply carried none: {verdict.get('reason', '')}",
+                reply_turn.index, evidence))
+
+    if judged == 0:
+        return [Finding("answer", "skip",
+                        "no question in this call asked for something a checker can see")]
+    if not any(f.status in {"fail", "warn"} for f in findings):
+        findings.append(Finding("answer", "pass",
+                                f"{judged} question(s), each answered with what was asked for"))
     return findings
 
 
@@ -440,6 +676,7 @@ CHECKS = {
     "tool_arguments": "Did the tool calls carry the arguments the caller actually gave?",
     "barge_in": "When the caller cut in, did the agent stop?",
     "latency": "How long did the caller wait between their last word and the agent's first?",
+    "answer": "Did the reply answer what the caller asked, not just sound like it?",
     "content": "Did the agent say what the case requires and nothing it forbids?",
 }
 
@@ -448,9 +685,18 @@ def evaluate(trace: Trace, opts: dict | None = None) -> dict:
     options = {**DEFAULTS, **(opts or {})}
     segments = None
     audio_note = None
+    samples = None
+    channels = None
+    rate = 16000
     if trace.audio:
         try:
-            samples, rate = audio_mod.read_wav(trace.audio)
+            channels, rate = audio_mod.read_wav_channels(trace.audio)
+            if len(channels) == 1:
+                samples = channels[0]
+            else:
+                samples = array.array("h", [0] * len(channels[0]))
+                for i in range(len(samples)):
+                    samples[i] = int(sum(c[i] for c in channels) / len(channels))
             segments = audio_mod.speech_segments(samples, rate)
             audio_note = {"path": trace.audio, "duration_ms": int(len(samples) / rate * 1000),
                           "speech_ms": audio_mod.speech_ms(segments),
@@ -458,11 +704,14 @@ def evaluate(trace: Trace, opts: dict | None = None) -> dict:
         except audio_mod.AudioError as exc:
             audio_note = {"path": trace.audio, "error": str(exc)}
 
+    diarisation = diarise_mod.diarise(trace, samples, rate, channels)
+
     findings: list[Finding] = []
     findings += check_script(trace, options)
     findings += check_tool_arguments(trace, options)
-    findings += check_barge_in(trace, options)
+    findings += check_barge_in(trace, options, diarisation)
     findings += check_latency(trace, options, segments)
+    findings += check_answer(trace, options)
     findings += check_content(trace, options)
 
     by_check: dict[str, list[dict]] = {name: [] for name in CHECKS}
@@ -489,6 +738,13 @@ def evaluate(trace: Trace, opts: dict | None = None) -> dict:
         "agent_turns": len(trace.agent_turns),
         "duration_ms": max((t.end_ms for t in trace.turns), default=0),
         "audio": audio_note,
+        "diarisation": ({"available": True, "method": diarisation.method,
+                         "caller_ms": diarisation.caller_ms, "agent_ms": diarisation.agent_ms,
+                         "overlap_ms": diarisation.overlap_ms,
+                         "overlaps": diarisation.overlaps, "both_ms": diarisation.both_ms,
+                         "separation": diarisation.separation, "frames": diarisation.frames}
+                        if diarisation.available else
+                        {"available": False, "reason": diarisation.reason}),
         "checks": checks,
         "summary": summary,
         "ok": summary["fail"] == 0,

@@ -73,6 +73,9 @@ def latin_share(text: str) -> float:
     return (s["counts"].get("latin", 0) / total) if total else 0.0
 
 
+STREAM_KEYS = ("caller_end_ms", "stt_final_ms", "llm_first_token_ms", "tts_first_audio_ms")
+
+
 @dataclass
 class Turn:
     speaker: str
@@ -81,6 +84,7 @@ class Turn:
     end_ms: int
     interrupted: bool = False
     index: int = 0
+    stream: dict = field(default_factory=dict)
 
     @property
     def script(self) -> str:
@@ -150,8 +154,17 @@ def parse(data: dict, path: Path | None = None) -> Trace:
         if start < last_start:
             raise TraceError(f"turn {i}: turns must be in time order (start_ms {start} after {last_start})")
         last_start = start
+        stream = t.get("stream") or {}
+        if not isinstance(stream, dict):
+            raise TraceError(f"turn {i}: 'stream' must be an object of stage timestamps")
+        for key, value in stream.items():
+            if key not in STREAM_KEYS:
+                raise TraceError(f"turn {i}: unknown stream event {key!r}; "
+                                 f"expected one of {sorted(STREAM_KEYS)}")
+            _as_ms(value, f"stream.{key}", i)
         turns.append(Turn(speaker=speaker, text=text, start_ms=start, end_ms=end,
-                          interrupted=bool(t.get("interrupted", False)), index=i))
+                          interrupted=bool(t.get("interrupted", False)), index=i,
+                          stream={k: int(round(v)) for k, v in stream.items()}))
 
     tool_calls: list[ToolCall] = []
     for i, c in enumerate(data.get("tool_calls") or []):

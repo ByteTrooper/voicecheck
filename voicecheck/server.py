@@ -83,13 +83,25 @@ EXPLAIN = {
     ),
     "barge_in": (
         "Reads turn timings: agent speech starting before the caller stopped, how long the agent kept "
-        "talking after the caller cut in, and whether it restarted the interrupted sentence. "
-        "Needs: turn timings that include overlaps. Cannot see: who was speaking in a mono recording."
+        "talking after the caller cut in, and whether it restarted the interrupted sentence. With a "
+        "recording it also measures the overlap itself: exactly, per channel, when the call has one "
+        "channel per side, and by spectral profile on a mono one - where it refuses below 85% "
+        "held-out accuracy instead of guessing. Needs: turn timings; optionally audio. "
+        "Cannot see: who spoke on a mono recording whose two sides sound alike."
     ),
     "latency": (
         "Time from the caller's last word to the agent's first word, per turn, as p50/p90/worst. "
-        "With a recording, it also checks whether the logged start is earlier than the first audible "
-        "sound. Needs: turn timings; optionally audio. Cannot see: what happened inside the pipeline."
+        "With a recording, it also measures the number the caller actually waits and prints it beside "
+        "the logged one. With per-turn stream events (caller_end, stt_final, llm_first_token, "
+        "tts_first_audio) it measures a streaming pipeline's first word and what each stage cost. "
+        "Needs: turn timings; optionally audio or stream events. Cannot see: inside a stage."
+    ),
+    "answer": (
+        "Reads each caller question for the kind of thing it asks for - a duration, a date, an "
+        "amount, a yes or a no - and checks whether the reply that followed carried one. A reply "
+        "that says it will find out is a warning, not a pass and not a failure. Deterministic: cue "
+        "words, number-and-unit shapes, dates, polarity words. Needs: caller turns with text. "
+        "Cannot see: whether the answer was true, and cannot judge a where or a who."
     ),
     "content": (
         "Substring checks on what the agent said: phrases it had to say, phrases it must not. "

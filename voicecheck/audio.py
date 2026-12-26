@@ -20,28 +20,46 @@ class AudioError(ValueError):
     pass
 
 
-def read_wav(path: str | Path) -> tuple[array.array, int]:
-    """Mono 16-bit samples and the sample rate. Multi-channel audio is averaged."""
+def read_wav_channels(path: str | Path) -> tuple[list[array.array], int]:
+    """One sample array per channel, plus the sample rate.
+
+    A stereo recording with one side per channel is the only recording where a
+    barge-in can be measured exactly instead of inferred: the caller and the
+    agent never share a channel, so overlap is a fact about the file.
+    """
     p = Path(path)
     try:
         with wave.open(str(p), "rb") as w:
             if w.getsampwidth() != 2:
                 raise AudioError(f"{p.name}: only 16-bit PCM is supported, got {8 * w.getsampwidth()}-bit")
-            channels, rate, n = w.getnchannels(), w.getframerate(), w.getnframes()
+            count, rate, n = w.getnchannels(), w.getframerate(), w.getnframes()
             raw = w.readframes(n)
     except wave.Error as exc:
         raise AudioError(f"{p.name}: not a readable WAV ({exc})") from exc
-    samples = array.array("h")
-    samples.frombytes(raw)
+    interleaved = array.array("h")
+    interleaved.frombytes(raw)
     if sys.byteorder == "big":
-        samples.byteswap()
-    if channels > 1:
-        mono = array.array("h", [0] * (len(samples) // channels))
-        for i in range(len(mono)):
-            base = i * channels
-            mono[i] = int(sum(samples[base:base + channels]) / channels)
-        samples = mono
-    return samples, rate
+        interleaved.byteswap()
+    if count == 1:
+        return [interleaved], rate
+    channels = [array.array("h", [0] * (len(interleaved) // count)) for _ in range(count)]
+    for i in range(len(channels[0])):
+        base = i * count
+        for c in range(count):
+            channels[c][i] = interleaved[base + c]
+    return channels, rate
+
+
+def read_wav(path: str | Path) -> tuple[array.array, int]:
+    """Mono 16-bit samples and the sample rate. Multi-channel audio is averaged."""
+    channels, rate = read_wav_channels(path)
+    if len(channels) == 1:
+        return channels[0], rate
+    count = len(channels)
+    mono = array.array("h", [0] * len(channels[0]))
+    for i in range(len(mono)):
+        mono[i] = int(sum(c[i] for c in channels) / count)
+    return mono, rate
 
 
 def frame_db(samples: array.array, rate: int, frame_ms: int = FRAME_MS) -> list[float]:
@@ -106,10 +124,15 @@ def speech_segments(samples: array.array, rate: int, frame_ms: int = FRAME_MS,
 
 
 def first_sound_after(segments: list[tuple[int, int]], at_ms: int, slack_ms: int = 80) -> int | None:
-    """Start of the first speech segment that begins at or after ``at_ms``."""
+    """Start of the first speech segment that begins at or after ``at_ms``.
+
+    A segment that is already running at ``at_ms`` is the caller's own speech, so
+    it is skipped: the question is when the *next* voice starts, not when the
+    current one is still going.
+    """
     for start, end in segments:
-        if end >= at_ms - slack_ms:
-            return max(start, at_ms - slack_ms)
+        if start >= at_ms - slack_ms:
+            return start
     return None
 
 
