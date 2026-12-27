@@ -216,9 +216,11 @@ def _retell_tool_calls(entry: dict) -> list[dict]:
 def from_retell(data: dict) -> tuple[dict, dict]:
     """Map a Retell call object onto a trace.
 
-    Retell times each utterance with per-word start and end in seconds, and
-    marks interrupted turns, so barge-in gets a second source of evidence
-    without the recording.
+    Retell times each utterance with per-word start and end in seconds, so turn
+    boundaries come from the export instead of a gap heuristic. Retell calls
+    those timestamps an approximation, and the documented call object has no
+    per-turn interruption flag, so barge-in for a Retell call is measured on
+    the recording alone.
     """
     if not isinstance(data, dict):
         raise IngestError("a Retell export must be a JSON object")
@@ -265,9 +267,8 @@ def from_retell(data: dict) -> tuple[dict, dict]:
         if start is None or end is None or end <= start:
             dropped.append(f"entry {i}: word timings are not usable")
             continue
-        interrupted = bool((entry.get("metadata") or {}).get("interrupted"))
         pending.append({"speaker": speaker, "text": text, "start_ms": start,
-                        "end_ms": end, "interrupted": interrupted, "_msg": i})
+                        "end_ms": end, "_msg": i})
         if speaker == "agent":
             last_agent_msg = i
 
