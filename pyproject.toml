@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "voicecheck-mcp"
-version = "0.2.0"
+version = "0.2.1"
 description = "Deterministic evals for voice agents, served over the Model Context Protocol"
 keywords = ["voice-agents", "evals", "mcp", "testing", "indic"]
 readme = "README.md"
@@ -22,3 +22,19 @@ voicecheck = "voicecheck.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["voicecheck*"]
+
+[tool.setuptools.data-files]
+"share/voicecheck/examples/sarvam-loop" = [
+    "examples/sarvam-loop/trace.json",
+    "examples/sarvam-loop/call.wav",
+    "examples/sarvam-loop/report.md",
+]
+"share/voicecheck/examples/barge-in" = [
+    "examples/barge-in/trace.json",
+    "examples/barge-in/call.wav",
+    "examples/barge-in/report.md",
+]
+"share/voicecheck/examples" = [
+    "examples/make_barge_in_case.py",
+    "examples/record_loop.py",
+]
