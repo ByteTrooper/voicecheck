@@ -129,11 +129,13 @@ def test_retell_word_timings_become_turn_timings():
     assert notes["turns"] == 3
 
 
-def test_retell_interrupted_turn_is_carried_over():
+def test_retell_does_not_invent_an_interruption_flag():
+    # Retell's documented call object has no per-turn interruption field, so an
+    # export that happens to carry one must not turn into evidence for barge-in.
     call = retell_call()
     call["transcript_with_tool_calls"][2]["metadata"] = {"interrupted": True}
     trace, _notes = ingest("retell", call)
-    assert trace["turns"][2]["interrupted"] is True
+    assert "interrupted" not in trace["turns"][2]
 
 
 def test_retell_tool_calls_attach_to_the_agent_turn_before_them():
