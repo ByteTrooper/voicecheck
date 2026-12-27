@@ -11,10 +11,44 @@ from . import report as report_mod
 from . import trace as trace_mod
 
 
+def _bundled_root() -> Path | None:
+    """Where the examples shipped inside the wheel were installed, if anywhere.
+
+    The examples live in the repo at examples/, and the wheel carries the same
+    files under share/voicecheck/ so the command in the README works straight
+    after pip install, without a clone.
+    """
+    roots = []
+    try:
+        import sysconfig
+        roots.append(Path(sysconfig.get_path("data")) / "share" / "voicecheck")
+    except Exception:
+        pass
+    roots.append(Path(sys.executable).resolve().parent.parent / "share" / "voicecheck")
+    roots.append(Path(sys.prefix) / "share" / "voicecheck")
+    for root in roots:
+        if root.is_dir():
+            return root
+    return None
+
+
+def _resolve(p: str) -> Path:
+    """The path as given, or the same path inside the installed examples."""
+    path = Path(p)
+    if path.exists():
+        return path
+    root = _bundled_root()
+    if root is not None:
+        candidate = root / p
+        if candidate.exists():
+            return candidate
+    return path
+
+
 def _load_many(paths: list[str]) -> list[trace_mod.Trace]:
     out = []
     for p in paths:
-        path = Path(p)
+        path = _resolve(p)
         if path.is_dir():
             out.extend(trace_mod.load(f) for f in sorted(path.glob("*.json")))
         else:
