@@ -90,9 +90,13 @@ That is the whole install: standard library only, no API key, no account, nothin
 voicecheck run examples/sarvam-loop/trace.json
 voicecheck run examples/barge-in/trace.json
 voicecheck compare --before old/ --after new/ --fail-on-regression
-python3 -m pytest -q          # 87 tests, including a real MCP client over stdio
+python3 -m pytest -q          # 94 tests, including a real MCP client over stdio
 python3 examples/make_barge_in_case.py     # rebuild the barge-in case from the real clips
 ```
+
+After `pip install`, the two `voicecheck run examples/...` paths resolve to the copy of the examples that
+ships inside the package, so the worked example runs without a clone. The pytest line and the rebuild
+script are for a clone of the repo.
 
 As an MCP server:
 
@@ -141,7 +145,12 @@ score it: voicecheck run traces/vapi-call-001.json
 
 What the mapping does: `user` and `bot` become `caller` and `agent`, `secondsFromStart` and `duration` become milliseconds, `toolCalls` arguments are parsed from the JSON string Vapi sends, and tool results are dropped as non-speech. What it cannot do: a Vapi export carries no expectations and no recording file, only a URL, so both are named rather than invented.
 
-Retell works the same way, and has one thing Vapi does not: it times every word, so turn boundaries are exact, and it marks interrupted turns, which barge-in can use without the recording.
+Retell works the same way, and has one thing Vapi does not: it times every word, so turn boundaries
+come from the export instead of a gap heuristic. Two limits worth knowing. Retell calls those word
+timestamps an approximation, so a boundary is as good as the platform's timing, not exact. And the
+documented call object carries no per-turn interruption flag, so the `interrupted` field on a turn is
+not sourced from Retell: for a Retell call, barge-in runs on the recording alone, and without a
+recording the check reports what it could not measure instead of guessing.
 
 ```bash
 voicecheck ingest call.json --from retell --out traces/
