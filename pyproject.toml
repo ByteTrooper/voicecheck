@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "voicecheck-mcp"
-version = "0.2.1"
+version = "0.2.2"
 description = "Deterministic evals for voice agents, served over the Model Context Protocol"
 keywords = ["voice-agents", "evals", "mcp", "testing", "indic"]
 readme = "README.md"
