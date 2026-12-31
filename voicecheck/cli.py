@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from . import checks as checks_mod
+from . import ingest as ingest_mod
 from . import report as report_mod
 from . import trace as trace_mod
 
@@ -58,6 +59,11 @@ def _load_many(paths: list[str]) -> list[trace_mod.Trace]:
 
 def cmd_run(args) -> int:
     traces = _load_many(args.paths)
+    if not traces:
+        # An empty directory, or a path that matched nothing, used to print
+        # nothing and exit 0: a run that checked no call at all read as a pass.
+        print(f"voicecheck: no trace files found in {' '.join(args.paths)}", file=sys.stderr)
+        return 2
     reports = []
     for t in traces:
         if args.expect:
@@ -111,8 +117,6 @@ def cmd_compare(args) -> int:
 
 
 def cmd_ingest(args) -> int:
-    from . import ingest as ingest_mod
-
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []
@@ -204,6 +208,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except trace_mod.TraceError as exc:
+    except (trace_mod.TraceError, ingest_mod.IngestError) as exc:
+        # An export the adapter cannot read is a user-facing input error, not a
+        # crash: say what is wrong with the export and exit like every other
+        # bad input does, instead of printing a traceback.
         print(f"voicecheck: {exc}", file=sys.stderr)
         return 2
