@@ -90,7 +90,7 @@ That is the whole install: standard library only, no API key, no account, nothin
 voicecheck run examples/sarvam-loop/trace.json
 voicecheck run examples/barge-in/trace.json
 voicecheck compare --before old/ --after new/ --fail-on-regression
-python3 -m pytest -q          # 94 tests, including a real MCP client over stdio
+python3 -m pytest -q          # 97 tests, including a real MCP client over stdio
 python3 examples/make_barge_in_case.py     # rebuild the barge-in case from the real clips
 ```
 
@@ -164,7 +164,11 @@ Both adapters were written against the platforms' documented fields and tested a
 voicecheck compare --before traces-yesterday/ --after traces-today/ --fail-on-regression
 ```
 
-Exit 0 when nothing got worse, 1 when a case regressed or went missing. Real output from a deliberately broken copy of the worked example, with the pincode the agent sent changed from `560034` to `560035`:
+Exit 0 when nothing got worse, 1 when a case regressed or went missing, and 2 when the command could not do
+the work at all: a trace it cannot load, a platform export it cannot map, or a directory that turned up no
+traces. A run that checked nothing exits 2 instead of passing quietly.
+
+Real output from a deliberately broken copy of the worked example, with the pincode the agent sent changed from `560034` to `560035`:
 
 ```
 regressions:
